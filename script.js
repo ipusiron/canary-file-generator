@@ -22,6 +22,9 @@
   // 以前の版と同じキーで通知を残す。台帳は新しいキー
   const KEY_ALERTS = 'cfg_alerts';
   const KEY_CANARIES = 'cfg_canaries';
+  let ledgerRevision = 0;
+  let findRevision = 0;
+  let copyRevision = 0;
   const REFRESH_MS = 60000;
   const TABS = ['gen', 'alerts', 'find', 'study'];
   // 特定の結果を並べる順（台帳に結びつくものを先に）
@@ -214,6 +217,7 @@
   function record(entries) {
     for (const e of entries) state.canaries = C.append(state.canaries, C.normalizeCanary(e));
     writeKey(KEY_CANARIES, state.canaries);
+    ledgerChanged();
     state.lastToken = entries[entries.length - 1].token;
     renderGen();
     renderLedger();
@@ -373,6 +377,7 @@
   function openMonitor(token) {
     const c = state.canaries.find((x) => x.token === token);
     if (!c) return;
+    copyRevision++;
     state.monitorToken = token;
     state.monitorOs = MON.pathStyle(c.place) === 'windows' ? 'windows' : 'linux';
     state.monitorStatus = [];
@@ -381,7 +386,9 @@
   }
 
   function copyText(text) {
+    const request = ++copyRevision;
     const done = (key) => {
+      if (copyRevision !== request) return;
       state.monitorStatus = [{ key, vars: {} }];
       renderStatus($('monitor-status'), state.monitorStatus);
     };
@@ -395,7 +402,13 @@
   function renderMonitor() {
     const c = state.canaries.find((x) => x.token === state.monitorToken);
     $('monitor-card').hidden = !c;
-    if (!c) return;
+    if (!c) {
+      copyRevision++;
+      state.monitorToken = null;
+      state.monitorStatus = [];
+      for (const id of ['monitor-title', 'monitor-path', 'monitor-issues', 'monitor-steps', 'monitor-status']) $(id).replaceChildren();
+      return;
+    }
     $('monitor-title').textContent = t('mon.title', { name: c.fileName });
     for (const os of MON.OS_LIST) $(`os-${os}`).checked = os === state.monitorOs;
     const s = MON.setup(state.monitorOs, c);
@@ -427,20 +440,29 @@
   }
 
   async function importLedger(file) {
+    const revision = ledgerRevision;
+    if (file.size > C.MAX_IMPORT_CHARS * 4) {
+      state.alertsStatus = [{ key: 'import.tooLarge', vars: {} }];
+      renderAlerts();
+      return;
+    }
     let text;
     try {
       text = await file.text();
     } catch {
+      if (ledgerRevision !== revision) return;
       state.alertsStatus = [{ key: 'import.read', vars: {} }];
       renderAlerts();
       return;
     }
+    if (ledgerRevision !== revision) return;
     const r = C.ledgerFromJson(text, state.canaries);
     if (!r.ok) {
       state.alertsStatus = [{ key: r.error, vars: {} }];
     } else {
       state.canaries = r.items;
       writeKey(KEY_CANARIES, state.canaries);
+      if (r.added) ledgerChanged();
       state.alertsStatus = [{ key: 'ledger.imported', vars: { added: r.added, duplicate: r.duplicate, invalid: r.invalid, dropped: r.dropped } }];
     }
     renderLedger();
@@ -527,14 +549,14 @@
       $('tab-alerts').focus();
     });
     $('btn-clear-ledger').addEventListener('click', () => {
+      ledgerRevision++;
       state.canaries = [];
       state.lastToken = null;
-      state.monitorToken = null;
       writeKey(KEY_CANARIES, state.canaries);
       state.alertsStatus = [{ key: 'ledger.cleared', vars: {} }];
       state.genStatus = [];
       renderLedger();
-      renderMonitor();
+      ledgerChanged();
       renderGen();
       renderAlerts();
       renderStorage();
@@ -550,6 +572,7 @@
     });
     for (const os of MON.OS_LIST) {
       $(`os-${os}`).addEventListener('change', () => {
+        copyRevision++;
         state.monitorOs = os;
         state.monitorStatus = [];
         renderMonitor();
@@ -571,7 +594,19 @@
   }
 
   // ===== 特定タブ =====
+  function clearFindResult() {
+    state.findResult = null;
+    state.findStatus = [];
+    renderFind();
+  }
+
+  function ledgerChanged() {
+    if (state.findResult) clearFindResult();
+    if (state.monitorToken !== null) renderMonitor();
+  }
+
   function runFind() {
+    findRevision++;
     const text = $('find-text').value;
     if (!text.trim()) {
       state.findResult = null;
@@ -647,6 +682,8 @@
   }
 
   async function loadFindFile(file) {
+    const revision = ++findRevision;
+    clearFindResult();
     if (file.size > C.MAX_FIND_CHARS * 4) {
       state.findStatus = [{ key: 'find.tooLong', vars: { max: C.MAX_FIND_CHARS.toLocaleString('en-US') } }];
       renderFind();
@@ -654,15 +691,21 @@
     }
     try {
       const text = await file.text();
+      if (findRevision !== revision) return;
       $('find-text').value = text;
       state.findStatus = [{ key: 'find.loaded', vars: { name: file.name, n: text.length.toLocaleString('en-US') } }];
     } catch {
+      if (findRevision !== revision) return;
       state.findStatus = [{ key: 'import.read', vars: {} }];
     }
     renderFind();
   }
 
   function setupFind() {
+    $('find-text').addEventListener('input', () => {
+      findRevision++;
+      clearFindResult();
+    });
     $('btn-find').addEventListener('click', runFind);
     $('btn-find-file').addEventListener('click', () => $('find-file').click());
     $('find-file').addEventListener('change', () => {
@@ -671,6 +714,7 @@
       if (file) loadFindFile(file);
     });
     $('btn-find-sample').addEventListener('click', () => {
+      findRevision++;
       const text = sampleText();
       if (!text) {
         state.findStatus = [{ key: 'find.sampleNone', vars: {} }];
@@ -683,6 +727,7 @@
       renderFind();
     });
     $('btn-find-clear').addEventListener('click', () => {
+      findRevision++;
       $('find-text').value = '';
       state.findResult = null;
       state.findStatus = [{ key: 'find.cleared', vars: {} }];

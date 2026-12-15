@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { core } from './load.js';
+import vm from 'node:vm';
+import { core, read } from './load.js';
 
 const C = core();
 const A = 'EDU_VTPVXVR14D2PF2DB_FAKE';
@@ -12,6 +13,76 @@ const ledger = [
   { token: B, fileName: 'budget.xlsx', at: 2, notice: false, place: `C:${BS}Share${BS}budget.xlsx`, memo: '' }
 ];
 const kinds = (r) => r.hits.map((h) => `${h.kind}:${h.token ?? h.found[0]}`).sort();
+
+test('台帳の再書き出しを妨げる範囲外の日時を読み飛ばす', () => {
+  const result = C.ledgerFromJson(JSON.stringify([ledger[0], { ...ledger[1], at: 1e20 }]), []);
+  assert.equal(result.invalid, 1);
+  assert.doesNotThrow(() => C.ledgerToJson(result.items));
+  assert.equal(C.normalizeAlert({ at: -1e20, fileName: 'example' }), null);
+});
+
+// ファイルの読み込みが終わる順序を固定して画面のイベントを試す。
+function setupPage() {
+  const elements = new Map();
+  const element = () => ({
+    value: '', children: [], listeners: {}, focus() {}, setAttribute() {},
+    get parentElement() { return this; },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    addEventListener(name, fn) { this.listeners[name] = fn; },
+    fire(name) { this.listeners[name]?.(); }
+  });
+  const get = (id) => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  };
+  const stored = new Map([['cfg_canaries', JSON.stringify([ledger[0]])]]);
+  vm.runInNewContext(read('script.js'), {
+    document: { getElementById: get, createElement: element, createTextNode: element, querySelectorAll: () => [] },
+    localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
+    CanaryCore: C, CanaryMessages: { t: (key) => key }, CanaryI18n: { init() {}, applyStaticText() {} },
+    CanaryMonitor: { OS_LIST: [] }, CanaryTheme: { refresh() {} }, CanaryFormats: { formatFor: () => 'text' }, setInterval() {}
+  });
+  function startRead(id) {
+    const { promise, resolve } = Promise.withResolvers();
+    get(id).files = [{ size: 4, name: 'example.txt', text: () => promise }];
+    get(id).fire('change');
+    return async (s) => { resolve(s); await new Promise((done) => setImmediate(done)); };
+  }
+  return { get, startRead, stored };
+}
+
+test('特定結果は入力と台帳に追従し、遅い読み込みで手入力やクリアを上書きしない', async () => {
+  const { get, startRead } = setupPage();
+  get('find-text').value = A;
+  get('btn-find').fire('click');
+  assert.ok(get('find-summary').textContent);
+  get('btn-clear-ledger').fire('click');
+  assert.equal(get('find-summary').textContent, '');
+  get('btn-find').fire('click');
+  const finish = startRead('find-file');
+  get('find-text').value = 'typed';
+  get('find-text').fire('input');
+  await finish('old');
+  assert.equal(get('find-text').value, 'typed');
+  assert.equal(get('find-results').children.length, 0);
+  const late = startRead('find-file');
+  get('btn-find-clear').fire('click');
+  await late('old');
+  assert.equal(get('find-text').value, '');
+});
+
+test('最後に選んだテキストファイルを優先し、消去前に開いた台帳は復活させない', async () => {
+  const { get, startRead, stored } = setupPage();
+  const first = startRead('find-file');
+  await startRead('find-file')('new');
+  await first('old');
+  assert.equal(get('find-text').value, 'new');
+  const importOld = startRead('ledger-file');
+  get('btn-clear-ledger').fire('click');
+  await importOld(JSON.stringify(ledger));
+  assert.equal(stored.get('cfg_canaries'), '[]');
+});
 
 test('台帳のトークンと同じものは exact。行番号と、前後の文を返す', () => {
   const r = C.findInText(`first line${NL}leaked: user=admin pass=${A} end${NL}${A}`, ledger);

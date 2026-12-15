@@ -206,8 +206,11 @@
     return s === null || hasControl(s) ? '' : s;
   };
 
+  // 有限の数でも Date の範囲を外れると、台帳の書き出しで toISOString() が失敗する。
+  const validTime = (at) => Number.isFinite(at) && Number.isFinite(new Date(at).getTime());
+
   function normalizeCanary(x) {
-    if (!isObject(x) || !isToken(x.token) || !Number.isFinite(x.at)) return null;
+    if (!isObject(x) || !isToken(x.token) || !validTime(x.at)) return null;
     const fileName = str(x.fileName, 260);
     if (!fileName) return null;
     return { token: x.token, fileName, at: x.at, notice: x.notice === true, place: optional(x.place, MAX_PLACE), memo: optional(x.memo, MAX_MEMO) };
@@ -218,7 +221,7 @@
     if (!isObject(x)) return null;
     const at = Number.isFinite(x.at) ? x.at : parseLocalTime(x.time);
     const fileName = str(x.fileName, 260);
-    if (!Number.isFinite(at) || !fileName) return null;
+    if (!validTime(at) || !fileName) return null;
     return { at, fileName, token: legacyToken(x.token), ua: str(x.ua ?? '', 512) ?? '', place: optional(x.place, MAX_PLACE) };
   }
 
